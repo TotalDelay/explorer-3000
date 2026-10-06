@@ -49,11 +49,18 @@ def list_dir(path: str) -> list[Entry]:
     except GLib.Error as error:
         raise OSError(error.message)
     entries = []
+    failures = 0
     while True:
         try:
             info = enumerator.next_file(None)
-        except GLib.Error:
+        except GLib.Error as error:
+            # one unreadable entry is skipped; a folder that keeps failing
+            # (e.g. a network folder whose connection died) is given up on
+            failures += 1
+            if failures > 50:
+                raise OSError(error.message)
             continue
+        failures = 0
         if info is None:
             break
         entry = Entry()

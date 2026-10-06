@@ -15,6 +15,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from .fs import mounts as mounts_mod
 from .fs import operations as ops
+from .fs import share as share_mod
 from .fs.listing import human_size, list_dir
 from .fs.textprobe import is_text_file
 from .ui import dialogs
@@ -107,6 +108,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         self.sidebar.on_drop = lambda paths, dest, drop, row, x, y: self.handle_drop(paths, dest, drop, row, x, y)
         self.sidebar.on_eject = self._eject
         self.sidebar.on_mount = self._mount_drive
+        self.sidebar.on_open_share = self._open_share
         self.sidebar.preferred_action = self.preferred_action
 
         self.filelist = FileList()
@@ -616,6 +618,13 @@ class ExplorerWindow(Gtk.ApplicationWindow):
 
     def _sidebar_menu(self, row, x, y):
         menu = ContextMenu()
+        if row.info.get("share"):
+            menu.item("Open", lambda: self._open_share(row.info))
+            menu.item("Open in new window", lambda: self._open_share(row.info, new_window=True))
+            menu.separator()
+            menu.item("Unpin from sidebar", lambda: self.sidebar.unpin(row.info["key"]))
+            menu.popup_at(row, x, y)
+            return
         if row.info.get("unmounted"):
             suffix = "" if row.info.get("removable") else " (read-only)"
             menu.item("Open" + suffix, lambda: self._mount_drive(row.info))
@@ -839,6 +848,40 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             if note:
                 dialogs.error(target, f"{info['name']} opened read-only", note)
         mounts_mod.mount_drive(info["device"], done, read_only=not info.get("removable"))
+
+    def _open_share(self, info, new_window=False):
+        """Connects the shared folder on the family PC, then opens it. The
+        connecting runs in the background (it can take a moment, and fails
+        fast with a message if that PC is switched off)."""
+        self.status_label.set_text(f"Connecting to {info['name']}\u2026")
+
+        def done(path, error, tries=0):
+            if error:
+                self.status_label.set_text("")
+                dialogs.error(self, f"Cannot open {info['name']}", error)
+                return GLib.SOURCE_REMOVE
+            # A connection that was just renewed (the other PC was restarted)
+            # is not known to this window for a moment; give it a few
+            # short retries before calling it a failure.
+            try:
+                list_dir(path)
+            except OSError:
+                if tries < 10:
+                    GLib.timeout_add(300, done, path, error, tries + 1)
+                    return GLib.SOURCE_REMOVE
+            self.status_label.set_text("")
+            self.sidebar.rebuild_pins()
+            if new_window:
+                self.app.new_window(path)
+            else:
+                self.navigate(path)
+            return GLib.SOURCE_REMOVE
+
+        def work():
+            path, error = share_mod.connect()
+            GLib.idle_add(done, path, error)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _eject(self, info):
         verb = "unmounted" if info.get("device") else "ejected"

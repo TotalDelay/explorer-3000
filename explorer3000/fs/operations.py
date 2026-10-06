@@ -158,6 +158,17 @@ class Cancelled(Exception):
     pass
 
 
+def _keep_attributes(source, target, **kwargs):
+    """Carries permissions and dates over where the destination allows it.
+    Windows shares (and some other filesystems) refuse; the data is already
+    copied by then, so refusing is not an error - and must not leave a move
+    half done, with the original kept and a failure reported."""
+    try:
+        shutil.copystat(source, target, **kwargs)
+    except OSError:
+        pass
+
+
 class Transfer:
     """Copies or moves `sources` into `dest_dir` on a background thread.
 
@@ -336,7 +347,7 @@ class Transfer:
                 ):
                     self._remove(child_target)
                 self._copy(child_source, child_target)
-            shutil.copystat(source, target, follow_symlinks=False)
+            _keep_attributes(source, target, follow_symlinks=False)
             return
         self.current = os.path.basename(source)
         self._copy_file(source, target)
@@ -353,7 +364,7 @@ class Transfer:
                 dst.write(chunk)
                 self.done_bytes += len(chunk)
                 self._emit_progress()
-        shutil.copystat(source, target)
+        _keep_attributes(source, target)
 
 
 class Prompt:

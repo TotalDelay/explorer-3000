@@ -12,9 +12,11 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from ..fs import mounts as mounts_mod
+from ..fs import share as share_mod
 from .filelist import paths_from_file_list
 
 TRASH_KEY = "trash:"
+SHARE_KEY = "share:david-podatci"   # the folder on the family PC; its path only exists while connected
 DEFAULT_PINS = ["~", TRASH_KEY]
 DROP_ACTIONS = Gdk.DragAction.COPY | Gdk.DragAction.MOVE | Gdk.DragAction.LINK
 
@@ -28,6 +30,9 @@ def trash_dir() -> str:
 def pin_info(key: str) -> dict:
     if key == TRASH_KEY:
         return {"name": "Trash", "path": trash_dir(), "icon": "user-trash-symbolic", "trash": True, "key": key}
+    if key == SHARE_KEY:
+        return {"name": share_mod.NAME, "path": share_mod.path(), "icon": "network-server-symbolic",
+                "share": True, "key": key}
     path = os.path.expanduser(key)
     home = os.path.expanduser("~")
     if path == home:
@@ -51,7 +56,7 @@ class SidebarRow(Gtk.ListBoxRow):
         label = Gtk.Label(label=info["name"], xalign=0, hexpand=True)
         label.set_ellipsize(3)  # Pango.EllipsizeMode.END
         box.append(label)
-        if info.get("unmounted"):
+        if info.get("unmounted") or (info.get("share") and not self.path):
             label.add_css_class("dim")
             icon.add_css_class("dim")
         if info.get("read_only"):
@@ -67,7 +72,9 @@ class SidebarRow(Gtk.ListBoxRow):
             eject.connect("clicked", lambda *_: sidebar.on_eject(info))
             box.append(eject)
         self.set_child(box)
-        if info.get("unmounted"):
+        if info.get("share"):
+            self.set_tooltip_text(f"{info['name']} \u00b7 click to " + ("open" if self.path else "connect"))
+        elif info.get("unmounted"):
             mode = "open" if info.get("removable") else "open read-only"
             self.set_tooltip_text(f"{info['device']} \u00b7 click to {mode}")
         elif info.get("read_only"):
@@ -126,6 +133,7 @@ class Sidebar(Gtk.ScrolledWindow):
         self.on_drop = lambda paths, dest, drop, row, x, y: None
         self.on_eject = lambda info: None
         self.on_mount = lambda info: None
+        self.on_open_share = lambda info: None
         self.on_pin = lambda paths: None
         self.preferred_action = lambda target, dest: Gdk.DragAction.COPY
 
@@ -164,7 +172,11 @@ class Sidebar(Gtk.ScrolledWindow):
         return listbox
 
     def _activated(self, listbox, row):
-        if row.info.get("unmounted"):
+        if row.info.get("share"):
+            # always through the window: it checks the other PC answers first,
+            # so a switched-off PC cannot freeze the file list
+            self.on_open_share(row.info)
+        elif row.info.get("unmounted"):
             self.on_mount(row.info)
         else:
             self.on_navigate(row.path)
@@ -178,6 +190,8 @@ class Sidebar(Gtk.ScrolledWindow):
     def pin(self, path: str):
         keys = self.pin_keys()
         key = path if path != os.path.expanduser("~") else "~"
+        if path == share_mod.path():
+            key = SHARE_KEY     # pin the share itself, not this session's mount point
         if key not in keys:
             keys.append(key)
             self.settings.set("sidebar_pins", keys)
