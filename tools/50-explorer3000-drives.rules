@@ -1,0 +1,10 @@
+// Lets the logged-in desktop user mount the PC's internal drives (Explorer 3000
+// mounts them read-only) without a password prompt. Install with:
+//   sudo cp ~/explorer3000/tools/50-explorer3000-drives.rules /etc/polkit-1/rules.d/
+polkit.addRule(function (action, subject) {
+    if ((action.id == "org.freedesktop.udisks2.filesystem-mount-system" ||
+         action.id == "org.freedesktop.udisks2.filesystem-mount") &&
+        subject.user == "admin" && subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
