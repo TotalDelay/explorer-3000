@@ -850,10 +850,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         mounts_mod.mount_drive(info["device"], done, read_only=not info.get("removable"))
 
     def _open_share(self, info, new_window=False):
-        """Connects the shared folder on the family PC, then opens it. The
-        connecting runs in the background (it can take a moment, and fails
-        fast with a message if that PC is switched off)."""
-        self.status_label.set_text(f"Connecting to {info['name']}\u2026")
+        """Opens the local copy of the shared folder on the family PC and
+        asks the background sync to run now (it never waits for that PC)."""
 
         def done(path, error, tries=0):
             if error:

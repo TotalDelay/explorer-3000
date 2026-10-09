@@ -16,7 +16,7 @@ from ..fs import share as share_mod
 from .filelist import paths_from_file_list
 
 TRASH_KEY = "trash:"
-SHARE_KEY = "share:david-podatci"   # the folder on the family PC; its path only exists while connected
+SHARE_KEY = "share:david-podatci"   # the folder synced with the family PC (~/David Podatci)
 DEFAULT_PINS = ["~", TRASH_KEY]
 DROP_ACTIONS = Gdk.DragAction.COPY | Gdk.DragAction.MOVE | Gdk.DragAction.LINK
 
@@ -73,7 +73,7 @@ class SidebarRow(Gtk.ListBoxRow):
             box.append(eject)
         self.set_child(box)
         if info.get("share"):
-            self.set_tooltip_text(f"{info['name']} \u00b7 click to " + ("open" if self.path else "connect"))
+            self.set_tooltip_text(f"{info['name']} \u00b7 {share_mod.status() or 'click to open'}")
         elif info.get("unmounted"):
             mode = "open" if info.get("removable") else "open read-only"
             self.set_tooltip_text(f"{info['device']} \u00b7 click to {mode}")
