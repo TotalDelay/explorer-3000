@@ -150,6 +150,25 @@ def open_terminal(folder: str):
     )
 
 
+PHONE_BRIDGE = os.path.expanduser("~/.local/bin/phone-bridge")
+
+
+def phone_bridge_available() -> bool:
+    """Phone Bridge (~/phone-bridge) is installed: offer "Send to iPhone"."""
+    return os.access(PHONE_BRIDGE, os.X_OK)
+
+
+def send_to_phone(paths: list[str]):
+    """Queue files/folders for the iPhone; folders arrive as .zip. Phone Bridge
+    shows its own notifications (sent / failed), so nothing to wait for here."""
+    subprocess.Popen(
+        [PHONE_BRIDGE, "send", "--", *paths],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def is_inside(child: str, parent: str) -> bool:
     return child == parent or child.startswith(parent.rstrip("/") + "/")
 

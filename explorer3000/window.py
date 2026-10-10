@@ -597,6 +597,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             menu.item("Open with\u2026", self._open_with)
         if all(ops.is_zip(p) for p in paths):
             menu.item("Extract here", lambda: self.extract(paths))
+        if ops.phone_bridge_available():
+            menu.item("Send to iPhone", lambda: ops.send_to_phone(paths))
         menu.separator()
         menu.item("Cut", lambda: self._copy_selected(cut=True))
         menu.item("Copy", lambda: self._copy_selected(cut=False))
