@@ -367,6 +367,201 @@ class Transfer:
         _keep_attributes(source, target)
 
 
+def is_zip(path: str) -> bool:
+    return path.lower().endswith(".zip") and os.path.isfile(path)
+
+
+def _zip_name(info) -> str:
+    """Member name, repaired when a Windows zipper stored it in its own
+    codepage without saying so (Python then decodes it as cp437)."""
+    name = info.filename
+    if info.flag_bits & 0x800:
+        return name
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return name
+    for codec in ("utf-8", "cp852", "cp1250"):
+        try:
+            return raw.decode(codec)
+        except UnicodeDecodeError:
+            continue
+    return name
+
+
+def _safe_parts(name: str):
+    """Path parts of a member, or None if it tries to escape the target."""
+    name = name.replace("\\", "/")
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts or name.startswith("/"):
+        return None
+    return parts
+
+
+class Extract:
+    """Extracts zip archives next to themselves on a background thread.
+
+    An archive whose contents sit in one top-level folder (or are one file)
+    is unpacked as that item; otherwise into a new folder named after the
+    archive. Existing names are never touched: the result gets a free name.
+    Work happens in a hidden temporary folder that is renamed into place at
+    the end, so a cancel or failure leaves nothing half-extracted behind.
+
+    Callbacks run on the GTK main thread, same shapes as Transfer:
+      on_progress(done_bytes, total_bytes, current_name, done_files, total_files)
+      on_finished(errors: list[str], cancelled: bool, created: list[str])
+    """
+
+    def __init__(self, archives, on_progress, on_finished):
+        self.archives = list(archives)
+        self.on_progress = on_progress
+        self.on_finished = on_finished
+        self.cancel_event = threading.Event()
+        self.errors = []
+        self.created = []
+        self.total_bytes = 0
+        self.done_bytes = 0
+        self.total_files = 0
+        self.done_files = 0
+        self.current = ""
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def _check(self):
+        if self.cancel_event.is_set():
+            raise Cancelled()
+
+    def _emit_progress(self):
+        GLib.idle_add(
+            self.on_progress, self.done_bytes, self.total_bytes,
+            self.current, self.done_files, self.total_files,
+        )
+
+    def _run(self):
+        import zipfile
+        cancelled = False
+        opened = []
+        try:
+            for path in self.archives:
+                try:
+                    archive = zipfile.ZipFile(path)
+                except (OSError, zipfile.BadZipFile) as error:
+                    self.errors.append(f"{os.path.basename(path)}: not a readable zip ({error})")
+                    continue
+                opened.append((path, archive))
+                for info in archive.infolist():
+                    if not info.is_dir():
+                        self.total_files += 1
+                        self.total_bytes += info.file_size
+            self._emit_progress()
+            for path, archive in opened:
+                self._check()
+                self._extract(path, archive)
+        except Cancelled:
+            cancelled = True
+        except Exception as error:  # last-resort guard so the UI always hears back
+            self.errors.append(str(error))
+        finally:
+            for _path, archive in opened:
+                archive.close()
+        GLib.idle_add(self.on_finished, self.errors, cancelled, self.created)
+
+    def _extract(self, path, archive):
+        import stat
+        import tempfile
+        folder = os.path.dirname(path)
+        label = os.path.basename(path)
+        members = []
+        for info in archive.infolist():
+            name = _zip_name(info)
+            parts = _safe_parts(name)
+            if parts is None:
+                self.errors.append(f"{label}: skipped unsafe entry \u201c{name}\u201d")
+                continue
+            if parts[0] == "__MACOSX":
+                continue
+            members.append((info, parts))
+        if not members:
+            self.errors.append(f"{label}: the archive is empty")
+            return
+
+        tops = {parts[0] for _info, parts in members}
+        if len(tops) == 1:
+            final_name = next(iter(tops))
+            strip = True   # the archive already carries its own folder (or one file)
+        else:
+            final_name = os.path.splitext(label)[0] or label
+            strip = False
+
+        try:
+            temp = tempfile.mkdtemp(prefix=".extracting-", dir=folder)
+        except OSError as error:
+            self.errors.append(f"{label}: cannot write here ({error.strerror})")
+            return
+        try:
+            for info, parts in members:
+                self._check()
+                target = os.path.join(temp, *parts)
+                if info.is_dir():
+                    os.makedirs(target, exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                mode = (info.external_attr >> 16) & 0xFFFF
+                self.current = parts[-1]
+                if stat.S_ISLNK(mode):
+                    link = archive.read(info).decode("utf-8", "replace")
+                    os.symlink(link, target)
+                    self.done_bytes += info.file_size
+                else:
+                    try:
+                        with archive.open(info) as src, open(target, "wb") as dst:
+                            while True:
+                                self._check()
+                                chunk = src.read(CHUNK)
+                                if not chunk:
+                                    break
+                                dst.write(chunk)
+                                self.done_bytes += len(chunk)
+                                self._emit_progress()
+                    except RuntimeError as error:  # encrypted member
+                        raise OSError("password-protected archives are not supported") from error
+                    if mode & 0o111:
+                        os.chmod(target, os.stat(target).st_mode | (mode & 0o111))
+                    self._set_time(target, info)
+                self.done_files += 1
+                self._emit_progress()
+
+            source = os.path.join(temp, final_name) if strip else temp
+            final = os.path.join(folder, unique_name(folder, final_name))
+            os.rename(source, final)
+            if not strip and os.path.isdir(final):
+                os.chmod(final, 0o755)  # mkdtemp made it private
+            self.created.append(final)
+        except Cancelled:
+            raise
+        except OSError as error:
+            self.errors.append(f"{label}: {error.strerror or error}")
+        except Exception as error:
+            self.errors.append(f"{label}: {error}")
+        finally:
+            if os.path.isdir(temp):
+                shutil.rmtree(temp, ignore_errors=True)
+
+    @staticmethod
+    def _set_time(target, info):
+        import time
+        try:
+            stamp = time.mktime(info.date_time + (0, 0, -1))
+            os.utime(target, (stamp, stamp))
+        except (OSError, OverflowError, ValueError):
+            pass
+
+
 class Prompt:
     """One-shot answer channel from the main thread back to a worker."""
 

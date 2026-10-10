@@ -587,6 +587,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             if single and is_text_file(entry.path):
                 menu.item("View", self._view_selected)
             menu.item("Open with\u2026", self._open_with)
+        if all(ops.is_zip(p) for p in paths):
+            menu.item("Extract here", lambda: self.extract(paths))
         menu.separator()
         menu.item("Cut", lambda: self._copy_selected(cut=True))
         menu.item("Copy", lambda: self._copy_selected(cut=False))
@@ -975,12 +977,40 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         self.progress_bar.set_fraction(0)
         self.progress_box.set_visible(True)
         self._transfer_move = move
+        self._transfer_verb = "Moving" if move else "Copying"
         self._transfer_dest = dest
         self._transfer_sources = list(paths)
         self.transfer.start()
 
+    def extract(self, archives):
+        if self.transfer is not None:
+            dialogs.error(self, "Busy", "Wait for the current operation to finish.")
+            return
+        self.transfer = ops.Extract(archives, self._progress, self._extract_finished)
+        self._transfer_verb = "Extracting"
+        self.progress_label.set_text("Extracting\u2026")
+        self.progress_bar.set_fraction(0)
+        self.progress_box.set_visible(True)
+        self._transfer_dest = os.path.dirname(archives[0])
+        self._transfer_sources = []
+        self.transfer.start()
+
+    def _extract_finished(self, errors, cancelled, created):
+        self.transfer = None
+        self.progress_box.set_visible(False)
+        self.app.refresh_all([self._transfer_dest])
+        if created and self.path == self._transfer_dest:
+            self.reload()
+            self.filelist.select_paths(created)
+        if errors:
+            dialogs.error(self, "Some archives could not be extracted", "\n".join(errors[:12]))
+        elif cancelled:
+            self.status_label.set_text("Cancelled")
+        else:
+            self._update_status()
+
     def _progress(self, done_bytes, total_bytes, current, done_files, total_files):
-        verb = "Moving" if self._transfer_move else "Copying"
+        verb = self._transfer_verb
         if total_bytes:
             self.progress_bar.set_fraction(min(1.0, done_bytes / total_bytes))
         elif total_files:
