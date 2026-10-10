@@ -49,6 +49,7 @@ class FileRow(Gtk.Box):
         self.filelist = filelist
         self.entry: Entry | None = None
         self.position = -1
+        self._icon_handler = 0
         self.add_css_class("e3k-filerow")
 
         self.icon = Gtk.Image(pixel_size=20)
@@ -121,12 +122,12 @@ class FileRow(Gtk.Box):
     # ----- binding ------------------------------------------------------
 
     def bind(self, entry: Entry, position: int, pinned_last: bool):
+        if self.entry is not None and self._icon_handler:
+            self.entry.disconnect(self._icon_handler)
         self.entry = entry
         self.position = position
-        if entry.icon is not None:
-            self.icon.set_from_gicon(entry.icon)
-        else:
-            self.icon.set_from_icon_name("text-x-generic")
+        self._icon_handler = entry.connect("notify::icon", lambda *_: self._show_icon())
+        self._show_icon()
         self.name_label.set_text(entry.name)
         self.name_stack.set_visible_child_name("label")
         self.pin_button.set_icon_name("starred-symbolic" if entry.pinned else "non-starred-symbolic")
@@ -148,7 +149,18 @@ class FileRow(Gtk.Box):
                 self.remove_css_class(css)
         self.remove_css_class("drop-hover")
 
+    def _show_icon(self):
+        if self.entry is None:
+            return
+        if self.entry.icon is not None:
+            self.icon.set_from_gicon(self.entry.icon)
+        else:
+            self.icon.set_from_icon_name("text-x-generic")
+
     def unbind(self):
+        if self.entry is not None and self._icon_handler:
+            self.entry.disconnect(self._icon_handler)
+        self._icon_handler = 0
         self.entry = None
         self.position = -1
 

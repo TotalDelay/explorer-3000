@@ -13,6 +13,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
+from .fs import exeicon
 from .fs import mounts as mounts_mod
 from .fs import operations as ops
 from .fs import share as share_mod
@@ -305,6 +306,13 @@ class ExplorerWindow(Gtk.ApplicationWindow):
                     estimate = self.app.sizer.estimate(entry.path)
                     entry.folder_size = estimate if estimate is not None else -1
                     entry.size_estimated = estimate is not None
+        for entry in entries:
+            if not entry.is_dir and exeicon.is_exe(entry.name):
+                known, icon = exeicon.cached(entry.path)
+                if icon is not None:
+                    entry.icon = icon
+                elif not known:
+                    exeicon.request(entry.path, lambda icon, e=entry: e.set_property("icon", icon))
         self.filelist.set_entries(self.path, entries, keep_selection)
         self._update_status()
         self._start_folder_sizes()
