@@ -7,6 +7,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk
 
+from . import filemanager1
 from .fs import mounts
 from .fs.foldersize import FolderSizer
 from .state import Pins, Settings
@@ -14,29 +15,6 @@ from .theme import Theme
 from .window import ExplorerWindow
 
 APP_ID = "admin.Explorer3000"
-
-# "Show in folder" in Chrome and friends talks to this interface, not to the
-# default folder handler. Owning the name makes Explorer 3000 answer it.
-FILE_MANAGER_NAME = "org.freedesktop.FileManager1"
-FILE_MANAGER_PATH = "/org/freedesktop/FileManager1"
-FILE_MANAGER_XML = """
-<node>
-  <interface name="org.freedesktop.FileManager1">
-    <method name="ShowFolders">
-      <arg type="as" name="URIs" direction="in"/>
-      <arg type="s" name="StartupId" direction="in"/>
-    </method>
-    <method name="ShowItems">
-      <arg type="as" name="URIs" direction="in"/>
-      <arg type="s" name="StartupId" direction="in"/>
-    </method>
-    <method name="ShowItemProperties">
-      <arg type="as" name="URIs" direction="in"/>
-      <arg type="s" name="StartupId" direction="in"/>
-    </method>
-  </interface>
-</node>
-"""
 
 
 class ExplorerApp(Gtk.Application):
@@ -56,26 +34,12 @@ class ExplorerApp(Gtk.Application):
         self.dragging_paths: list[str] = []
         self.drag_button = 1
 
-    def do_dbus_register(self, connection, object_path):
-        if not Gtk.Application.do_dbus_register(self, connection, object_path):
-            return False
-        if self.get_application_id() == APP_ID:
-            node = Gio.DBusNodeInfo.new_for_xml(FILE_MANAGER_XML)
-            connection.register_object(
-                FILE_MANAGER_PATH, node.interfaces[0], self._file_manager_call, None, None)
-            Gio.bus_own_name_on_connection(
-                connection, FILE_MANAGER_NAME, Gio.BusNameOwnerFlags.REPLACE, None, None)
-        return True
-
-    def _file_manager_call(self, connection, sender, path, interface, method, params, invocation):
-        uris = params.unpack()[0]
-        paths = [p for p in (Gio.File.new_for_uri(uri).get_path() for uri in uris) if p]
+    def _file_manager_request(self, method, paths):
         if method == "ShowFolders":
             for folder in paths:
                 self.new_window(folder)
         else:
             self.show_items(paths)
-        invocation.return_value(None)
 
     def show_items(self, paths):
         """Open the folder of each item and select it; one window per folder."""
@@ -93,6 +57,10 @@ class ExplorerApp(Gtk.Application):
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
+        # Only the primary instance gets here, so it is safe to take the name.
+        if self.get_application_id() == APP_ID:
+            filemanager1.handler = self._file_manager_request
+            filemanager1.own()
         self.theme = Theme()
         # Plugged-in USB sticks / SD cards are mounted read-write right away.
         self._volumes = Gio.VolumeMonitor.get()
