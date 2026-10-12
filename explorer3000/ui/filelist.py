@@ -362,6 +362,7 @@ class FileList(Gtk.Box):
         self.view = Gtk.ListView.new(self.selection, factory)
         self.view.add_css_class("e3k-files")
         self.view.set_enable_rubberband(True)
+        self._tame_rubberband()
         self.view.set_single_click_activate(False)
         self.view.set_vexpand(True)
         self.view.connect("activate", self._activated)
@@ -594,6 +595,38 @@ class FileList(Gtk.Box):
             bounds = row.compute_bounds(self.view)[1]
             if bounds.get_y() <= y <= bounds.get_y() + bounds.get_height():
                 return True
+        return False
+
+    def _tame_rubberband(self):
+        """GTK's rubberband gesture claims the press as soon as the pointer
+        passes the drag threshold, while a row's drag source ignores movement
+        during the first 100 ms. A quick grab-and-pull on a file therefore
+        started a selection box instead of moving it. The list's own drag
+        gesture is refused when the press lands on a row's icon/name column,
+        so the row's drag always wins there; the selection box still starts
+        from the size/date columns and the empty area below the rows."""
+        controllers = self.view.observe_controllers()
+        for index in range(controllers.get_n_items()):
+            controller = controllers.get_item(index)
+            if type(controller) is Gtk.GestureDrag:
+                controller.connect("drag-begin", self._rubberband_begin)
+
+    def _rubberband_begin(self, gesture, x, y):
+        if gesture.get_current_button() != 1:
+            return
+        if self._on_name_column(x, y):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+
+    def _on_name_column(self, x, y) -> bool:
+        """True when a view point is over a row, left of its size column."""
+        for row in self.rows:
+            if row.entry is None:
+                continue
+            ok, bounds = row.compute_bounds(self.view)
+            if not ok or not (bounds.get_y() <= y < bounds.get_y() + bounds.get_height()):
+                continue
+            ok, name = row.name_stack.compute_bounds(self.view)
+            return ok and x < name.get_x() + name.get_width()
         return False
 
     def _background_right(self, gesture, n_press, x, y):
