@@ -23,6 +23,7 @@ from .ui import dialogs
 from .ui.filelist import FileList
 from .ui.menu import ContextMenu
 from .ui.pathbar import PathBar
+from .ui.search import FileSearch
 from .ui.sidebar import Sidebar
 from .ui.viewer import TextViewer
 
@@ -99,6 +100,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         hidden.set_action_name("win.show-hidden")
         toolbar.append(hidden)
         self._tool_button(toolbar, "window-new-symbolic", "New window", "win.new-window")
+        self.search = FileSearch(self)
+        toolbar.append(self.search.entry)
         root.append(toolbar)
 
         self.sidebar = Sidebar(self.settings)
@@ -136,7 +139,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         self.viewer.set_visible(False)
 
         self.inner_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        self.inner_paned.set_start_child(self.filelist)
+        self.inner_paned.set_start_child(self.search.wrap(self.filelist))
         self.inner_paned.set_end_child(self.viewer)
         self.inner_paned.set_resize_start_child(True)
         self.inner_paned.set_resize_end_child(False)
@@ -272,6 +275,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             self.back_stack.append(self.path)
             self.forward_stack.clear()
         self.path = path
+        self.search.hide_results()
         self._apply_entries(entries, keep_selection=False)
         self.pathbar.set_path(path)
         self.sidebar.set_current(path)
@@ -595,8 +599,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             if single and is_text_file(entry.path):
                 menu.item("View", self._view_selected)
             menu.item("Open with\u2026", self._open_with)
-        if all(ops.is_zip(p) for p in paths):
-            menu.item("Extract here", lambda: self.extract(paths))
+        if all(ops.is_archive(p) for p in paths):
+            menu.item("Extract", lambda: self.extract(paths))
         if ops.phone_bridge_available():
             menu.item("Send to iPhone", lambda: ops.send_to_phone(paths))
         menu.separator()
@@ -996,7 +1000,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         if self.transfer is not None:
             dialogs.error(self, "Busy", "Wait for the current operation to finish.")
             return
-        self.transfer = ops.Extract(archives, self._progress, self._extract_finished)
+        self.transfer = ops.Extract(
+            archives, self._progress, self._extract_finished, self._extract_password)
         self._transfer_verb = "Extracting"
         self.progress_label.set_text("Extracting\u2026")
         self.progress_bar.set_fraction(0)
@@ -1004,6 +1009,9 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         self._transfer_dest = os.path.dirname(archives[0])
         self._transfer_sources = []
         self.transfer.start()
+
+    def _extract_password(self, archive_name, wrong, prompt):
+        dialogs.ask_password(self, archive_name, wrong, lambda password: prompt.answer(password))
 
     def _extract_finished(self, errors, cancelled, created):
         self.transfer = None
@@ -1051,6 +1059,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
 
     def _closing(self, *_):
         self._size_cancel.set()
+        self.search.cancel()
         if self._resort_source:
             GLib.source_remove(self._resort_source)
             self._resort_source = 0
