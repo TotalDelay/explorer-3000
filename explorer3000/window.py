@@ -1000,7 +1000,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         if self.transfer is not None:
             dialogs.error(self, "Busy", "Wait for the current operation to finish.")
             return
-        self.transfer = ops.Extract(archives, self._progress, self._extract_finished)
+        self.transfer = ops.Extract(
+            archives, self._progress, self._extract_finished, self._extract_password)
         self._transfer_verb = "Extracting"
         self.progress_label.set_text("Extracting\u2026")
         self.progress_bar.set_fraction(0)
@@ -1008,6 +1009,9 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         self._transfer_dest = os.path.dirname(archives[0])
         self._transfer_sources = []
         self.transfer.start()
+
+    def _extract_password(self, archive_name, wrong, prompt):
+        dialogs.ask_password(self, archive_name, wrong, lambda password: prompt.answer(password))
 
     def _extract_finished(self, errors, cancelled, created):
         self.transfer = None
