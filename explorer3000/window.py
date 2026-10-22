@@ -599,8 +599,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             if single and is_text_file(entry.path):
                 menu.item("View", self._view_selected)
             menu.item("Open with\u2026", self._open_with)
-        if all(ops.is_zip(p) for p in paths):
-            menu.item("Extract here", lambda: self.extract(paths))
+        if all(ops.is_archive(p) for p in paths):
+            menu.item("Extract", lambda: self.extract(paths))
         if ops.phone_bridge_available():
             menu.item("Send to iPhone", lambda: ops.send_to_phone(paths))
         menu.separator()

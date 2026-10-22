@@ -6,6 +6,7 @@ thread that reports progress and asks the UI what to do about collisions.
 """
 import errno
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -386,8 +387,36 @@ class Transfer:
         _keep_attributes(source, target)
 
 
-def is_zip(path: str) -> bool:
-    return path.lower().endswith(".zip") and os.path.isfile(path)
+_RAR_PART = re.compile(r"\.part(\d+)\.rar$", re.IGNORECASE)
+
+
+def _archive_kind(path: str):
+    """'zip', 'rar' or None, by extension. Later parts of a multi-part rar
+    ('.part2.rar' ...) are None: only the first part is extracted."""
+    lower = path.lower()
+    if lower.endswith(".zip"):
+        return "zip"
+    if lower.endswith(".rar"):
+        part = _RAR_PART.search(path)
+        if part and int(part.group(1)) != 1:
+            return None
+        return "rar"
+    return None
+
+
+def is_archive(path: str) -> bool:
+    return _archive_kind(path) is not None and os.path.isfile(path)
+
+
+def archive_base_name(path: str) -> str:
+    """Folder name for an archive: 'Photos.rar' -> 'Photos',
+    'Set.part1.rar' -> 'Set'."""
+    label = os.path.basename(path)
+    if _archive_kind(path) == "rar":
+        part = _RAR_PART.search(label)
+        if part:
+            return label[:part.start()] or label
+    return os.path.splitext(label)[0] or label
 
 
 def _zip_name(info) -> str:
@@ -417,14 +446,77 @@ def _safe_parts(name: str):
     return parts
 
 
-class Extract:
-    """Extracts zip archives next to themselves on a background thread.
+UNRAR = "/usr/bin/unrar"
+_UNRAR_ENV = dict(os.environ, LC_ALL="C")
 
-    An archive whose contents sit in one top-level folder (or are one file)
-    is unpacked as that item; otherwise into a new folder named after the
-    archive. Existing names are never touched: the result gets a free name.
-    Work happens in a hidden temporary folder that is renamed into place at
-    the end, so a cancel or failure leaves nothing half-extracted behind.
+
+def _unrar_problem(code: int, output: str) -> str:
+    """Readable reason for a failed unrar run."""
+    text = output.lower()
+    if code == 11 or "incorrect password" in text or "password is incorrect" in text:
+        return "the archive is password protected (not supported)"
+    if "cannot find volume" in text or code == 6 and "volume" in text:
+        return "a part of this multi-part archive is missing"
+    if "is not rar archive" in text:
+        return "not a readable rar archive"
+    if code == 9:
+        return "cannot write here"
+    if code == 8:
+        return "not enough memory"
+    if code in (1, 2, 3) or "checksum error" in text or "unexpected end" in text or "corrupt" in text:
+        return "the archive is damaged"
+    return f"unrar failed (code {code})"
+
+
+class _RarListing:
+    """Files of a rar (all volumes), from 'unrar lt -v'."""
+
+    def __init__(self, path):
+        result = subprocess.run(
+            [UNRAR, "lt", "-v", "-p-", "-y", "--", path],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env=_UNRAR_ENV, timeout=120,
+        )
+        output = result.stdout.decode("utf-8", "replace")
+        self.files = {}      # name -> size (split files appear once per volume)
+        self.names = []      # every entry, files and folders
+        self.encrypted = False
+        name = kind = None
+        for line in output.splitlines():
+            key, sep, value = line.strip().partition(": ")
+            if not sep:
+                continue
+            if key == "Name":
+                name, kind = value, None
+                if name not in self.names:
+                    self.names.append(name)
+            elif key == "Type":
+                kind = value
+            elif key == "Size" and name is not None and kind != "Directory":
+                try:
+                    self.files[name] = int(value)
+                except ValueError:
+                    pass
+            elif key == "Flags" and "encrypted" in value:
+                self.encrypted = True
+            elif key == "Details" and "encrypted headers" in value:
+                self.encrypted = True
+        self.problem = None
+        if self.encrypted:
+            self.problem = _unrar_problem(11, "")
+        elif result.returncode != 0:
+            self.problem = _unrar_problem(result.returncode, output)
+
+
+class Extract:
+    """Extracts zip and rar archives next to themselves on a background thread.
+
+    Each archive goes into a new folder named after it ('Photos.rar' ->
+    'Photos/'), with all contents inside, whatever its layout. Existing names
+    are never touched: the folder gets a free name (unique_name). Work
+    happens in a hidden temporary folder that is renamed into place at the
+    end, so a cancel or failure leaves nothing half-extracted behind.
+    Rar archives are unpacked by unrar (multi-part sets from their first part).
 
     Callbacks run on the GTK main thread, same shapes as Transfer:
       on_progress(done_bytes, total_bytes, current_name, done_files, total_files)
@@ -443,6 +535,8 @@ class Extract:
         self.total_files = 0
         self.done_files = 0
         self.current = ""
+        self._proc = None
+        self._rar_file_open = False
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
@@ -450,6 +544,12 @@ class Extract:
 
     def cancel(self):
         self.cancel_event.set()
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
 
     def _check(self):
         if self.cancel_event.is_set():
@@ -467,33 +567,78 @@ class Extract:
         opened = []
         try:
             for path in self.archives:
+                self._check()
+                label = os.path.basename(path)
+                if _archive_kind(path) == "rar":
+                    try:
+                        listing = _RarListing(path)
+                    except (OSError, subprocess.SubprocessError) as error:
+                        self.errors.append(f"{label}: cannot run unrar ({error})")
+                        continue
+                    if listing.problem:
+                        self.errors.append(f"{label}: {listing.problem}")
+                        continue
+                    opened.append((path, "rar", listing))
+                    self.total_files += len(listing.files)
+                    self.total_bytes += sum(listing.files.values())
+                    continue
                 try:
                     archive = zipfile.ZipFile(path)
                 except (OSError, zipfile.BadZipFile) as error:
-                    self.errors.append(f"{os.path.basename(path)}: not a readable zip ({error})")
+                    self.errors.append(f"{label}: not a readable zip ({error})")
                     continue
-                opened.append((path, archive))
+                opened.append((path, "zip", archive))
                 for info in archive.infolist():
                     if not info.is_dir():
                         self.total_files += 1
                         self.total_bytes += info.file_size
             self._emit_progress()
-            for path, archive in opened:
+            for path, kind, archive in opened:
                 self._check()
-                self._extract(path, archive)
+                self._extract(path, kind, archive)
         except Cancelled:
             cancelled = True
         except Exception as error:  # last-resort guard so the UI always hears back
             self.errors.append(str(error))
         finally:
-            for _path, archive in opened:
-                archive.close()
+            for _path, kind, archive in opened:
+                if kind == "zip":
+                    archive.close()
         GLib.idle_add(self.on_finished, self.errors, cancelled, self.created)
 
-    def _extract(self, path, archive):
-        import stat
+    def _extract(self, path, kind, archive):
         import tempfile
         folder = os.path.dirname(path)
+        label = os.path.basename(path)
+        final_name = archive_base_name(path)
+        try:
+            temp = tempfile.mkdtemp(prefix=".extracting-", dir=folder)
+        except OSError as error:
+            self.errors.append(f"{label}: cannot write here ({error.strerror})")
+            return
+        try:
+            if kind == "rar":
+                ok = self._extract_rar(path, archive, temp)
+            else:
+                ok = self._extract_zip(path, archive, temp)
+            if not ok:
+                return
+            final = os.path.join(folder, unique_name(folder, final_name))
+            os.rename(temp, final)
+            os.chmod(final, 0o755)  # mkdtemp made it private
+            self.created.append(final)
+        except Cancelled:
+            raise
+        except OSError as error:
+            self.errors.append(f"{label}: {error.strerror or error}")
+        except Exception as error:
+            self.errors.append(f"{label}: {error}")
+        finally:
+            if os.path.isdir(temp):
+                shutil.rmtree(temp, ignore_errors=True)
+
+    def _extract_zip(self, path, archive, temp) -> bool:
+        import stat
         label = os.path.basename(path)
         members = []
         for info in archive.infolist():
@@ -507,69 +652,120 @@ class Extract:
             members.append((info, parts))
         if not members:
             self.errors.append(f"{label}: the archive is empty")
-            return
+            return False
+        for info, parts in members:
+            self._check()
+            target = os.path.join(temp, *parts)
+            if info.is_dir():
+                os.makedirs(target, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            mode = (info.external_attr >> 16) & 0xFFFF
+            self.current = parts[-1]
+            if stat.S_ISLNK(mode):
+                link = archive.read(info).decode("utf-8", "replace")
+                os.symlink(link, target)
+                self.done_bytes += info.file_size
+            else:
+                try:
+                    with archive.open(info) as src, open(target, "wb") as dst:
+                        while True:
+                            self._check()
+                            chunk = src.read(CHUNK)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+                            self.done_bytes += len(chunk)
+                            self._emit_progress()
+                except RuntimeError as error:  # encrypted member
+                    raise OSError("the archive is password protected (not supported)") from error
+                if mode & 0o111:
+                    os.chmod(target, os.stat(target).st_mode | (mode & 0o111))
+                self._set_time(target, info)
+            self.done_files += 1
+            self._emit_progress()
+        return True
 
-        tops = {parts[0] for _info, parts in members}
-        if len(tops) == 1:
-            final_name = next(iter(tops))
-            strip = True   # the archive already carries its own folder (or one file)
-        else:
-            final_name = os.path.splitext(label)[0] or label
-            strip = False
+    def _extract_rar(self, path, listing, temp) -> bool:
+        """Runs 'unrar x' into temp; progress from its percentage output."""
+        import tempfile
+        label = os.path.basename(path)
+        unsafe = [n for n in listing.names if _safe_parts(n) is None]
+        for name in unsafe:
+            self.errors.append(f"{label}: skipped unsafe entry \u201c{name}\u201d")
+        if len(unsafe) == len(listing.names):
+            self.errors.append(f"{label}: the archive is empty")
+            return False
+        command = [UNRAR, "x", "-o-", "-y", "-p-", "-idc", "-c-"]
+        exclude = None
+        if unsafe:
+            exclude = tempfile.NamedTemporaryFile("w", suffix=".lst", delete=False)
+            exclude.write("\n".join(unsafe) + "\n")
+            exclude.close()
+            command.append(f"-x@{exclude.name}")
+        command += ["--", path, temp + os.sep]
 
+        base_bytes, base_files = self.done_bytes, self.done_files
+        archive_bytes = sum(listing.files.values())
+        output = []
         try:
-            temp = tempfile.mkdtemp(prefix=".extracting-", dir=folder)
-        except OSError as error:
-            self.errors.append(f"{label}: cannot write here ({error.strerror})")
-            return
-        try:
-            for info, parts in members:
-                self._check()
-                target = os.path.join(temp, *parts)
-                if info.is_dir():
-                    os.makedirs(target, exist_ok=True)
-                    continue
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                mode = (info.external_attr >> 16) & 0xFFFF
-                self.current = parts[-1]
-                if stat.S_ISLNK(mode):
-                    link = archive.read(info).decode("utf-8", "replace")
-                    os.symlink(link, target)
-                    self.done_bytes += info.file_size
-                else:
-                    try:
-                        with archive.open(info) as src, open(target, "wb") as dst:
-                            while True:
-                                self._check()
-                                chunk = src.read(CHUNK)
-                                if not chunk:
-                                    break
-                                dst.write(chunk)
-                                self.done_bytes += len(chunk)
-                                self._emit_progress()
-                    except RuntimeError as error:  # encrypted member
-                        raise OSError("password-protected archives are not supported") from error
-                    if mode & 0o111:
-                        os.chmod(target, os.stat(target).st_mode | (mode & 0o111))
-                    self._set_time(target, info)
-                self.done_files += 1
-                self._emit_progress()
-
-            source = os.path.join(temp, final_name) if strip else temp
-            final = os.path.join(folder, unique_name(folder, final_name))
-            os.rename(source, final)
-            if not strip and os.path.isdir(final):
-                os.chmod(final, 0o755)  # mkdtemp made it private
-            self.created.append(final)
-        except Cancelled:
-            raise
-        except OSError as error:
-            self.errors.append(f"{label}: {error.strerror or error}")
-        except Exception as error:
-            self.errors.append(f"{label}: {error}")
+            self._proc = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, env=_UNRAR_ENV,
+            )
+            if self.cancel_event.is_set():  # cancelled before the process existed
+                self._proc.kill()
+            pending = b""
+            while True:
+                chunk = self._proc.stdout.read1(4096)
+                if not chunk:
+                    break
+                pending += chunk.replace(b"\b", b"\n").replace(b"\r", b"\n")
+                *lines, pending = pending.split(b"\n")
+                for raw in lines:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    output.append(line)
+                    self._rar_line(line, temp, base_bytes, base_files, archive_bytes)
+            if pending.strip():
+                output.append(pending.decode("utf-8", "replace").strip())
+            code = self._proc.wait()
         finally:
-            if os.path.isdir(temp):
-                shutil.rmtree(temp, ignore_errors=True)
+            proc, self._proc = self._proc, None
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            if exclude is not None:
+                os.unlink(exclude.name)
+        self._check()
+        if code != 0:
+            self.errors.append(f"{label}: {_unrar_problem(code, chr(10).join(output[-40:]))}")
+            return False
+        self.done_bytes = base_bytes + archive_bytes
+        self.done_files = base_files + len(listing.files)
+        self._emit_progress()
+        return True
+
+    def _rar_line(self, line, temp, base_bytes, base_files, archive_bytes):
+        if line.startswith("Extracting ") and not line.startswith("Extracting from"):
+            name = line[len("Extracting "):].strip()
+            done = name.endswith(" OK")
+            if done:
+                name = name[:-3].strip()
+            self.current = os.path.basename(name.rstrip("/"))
+            self._rar_file_open = not done
+            if done:
+                self.done_files += 1
+            self._emit_progress()
+        elif line == "OK" and self._rar_file_open:
+            self._rar_file_open = False
+            self.done_files += 1
+            self._emit_progress()
+        elif line.endswith("%") and line[:-1].strip().isdigit():
+            percent = min(100, int(line[:-1].strip()))
+            self.done_bytes = base_bytes + archive_bytes * percent // 100
+            self._emit_progress()
 
     @staticmethod
     def _set_time(target, info):
