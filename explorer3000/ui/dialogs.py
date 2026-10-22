@@ -97,6 +97,27 @@ def ask_name(parent, title, body, initial, callback):
     Dialog(parent, title, body, [("Create", "ok", "suggested"), ("Cancel", "cancel", "")], choice, entry_text=initial).show()
 
 
+def ask_password(parent, archive_name, wrong, callback):
+    """callback(password) with the typed text, or None when cancelled."""
+    def choice(response, dialog):
+        text = dialog.entry.get_text() if response == "ok" else ""
+        callback(text or None)
+    body = (
+        "Wrong password, try again." if wrong
+        else f"\u201c{archive_name}\u201d is password protected."
+    )
+    dialog = Dialog(
+        parent, "Enter password", body,
+        [("Extract", "ok", "suggested"), ("Skip", "cancel", "")],
+        choice, entry_text="",
+    )
+    dialog.entry.set_visibility(False)
+    dialog.entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+    dialog.entry.set_placeholder_text("Password")
+    dialog.show()
+    return dialog
+
+
 def collision(parent, name, is_dir, callback):
     """callback(choice in replace|keep|skip|cancel, apply_to_all)."""
     check = Gtk.CheckButton(label="Do the same for the remaining conflicts")
