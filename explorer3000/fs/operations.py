@@ -124,6 +124,29 @@ def open_default(path: str):
     )
 
 
+def is_runnable_script(path: str) -> bool:
+    """An executable file starting with '#!': double-click runs it."""
+    try:
+        if not os.path.isfile(path) or not os.access(path, os.X_OK):
+            return False
+        with open(path, "rb") as handle:
+            return handle.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def run_script(path: str):
+    """Run a script detached, from its own folder (like a Windows .bat)."""
+    subprocess.Popen(
+        [path],
+        cwd=os.path.dirname(path) or None,
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 CHATDESK_ID = "admin.chatdesk"
 
 

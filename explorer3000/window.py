@@ -489,7 +489,9 @@ class ExplorerWindow(Gtk.ApplicationWindow):
     def open_file(self, path):
         """Text goes to ChatDesk (built-in viewer if the shell won't take it);
         everything else to the default application."""
-        if is_text_file(path):
+        if ops.is_runnable_script(path):
+            ops.run_script(path)
+        elif is_text_file(path):
             if not ops.open_in_chatdesk(path):
                 self.show_viewer(path)
         else:
@@ -596,6 +598,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             menu.item("Open terminal here", lambda: ops.open_terminal(entry.path))
         else:
             menu.item("Open", self._open_selected)
+            if single and ops.is_runnable_script(entry.path):
+                menu.item("Edit", lambda: ops.open_in_chatdesk(entry.path) or self.show_viewer(entry.path))
             if single and is_text_file(entry.path):
                 menu.item("View", self._view_selected)
             menu.item("Open with\u2026", self._open_with)
