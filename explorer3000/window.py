@@ -664,7 +664,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
     def _sort_by(self, action, value):
         action.set_state(value)
         key = value.get_string()
-        self.filelist.set_sort(key, key != "name")
+        self.filelist.set_sort(key, key not in ("name", "type"))
         self._sort_changed(self.filelist)
 
     def _sort_changed(self, filelist):

@@ -6,6 +6,7 @@ FileRow. FileList owns the model, sorting, filtering and the pinned group.
 The window supplies the callbacks so this widget never touches the
 filesystem directly.
 """
+import os
 import time
 import urllib.parse
 
@@ -17,8 +18,23 @@ from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango
 from ..fs.listing import Entry, human_size, human_time
 
 SIZE_WIDTH = 90
+TYPE_WIDTH = 100
 TIME_WIDTH = 150
 PIN_WIDTH = 28
+SORT_KEYS = ("name", "size", "type", "mtime")
+
+
+def type_extension(entry: Entry) -> str:
+    """Lower-case extension without the dot ('' for folders and bare names)."""
+    if entry.is_dir:
+        return ""
+    return os.path.splitext(entry.name)[1][1:].lower()
+
+
+def type_label(entry: Entry) -> str:
+    if entry.is_dir:
+        return "Folder"
+    return type_extension(entry).upper() or "File"
 
 
 def uri_list(paths) -> str:
@@ -72,6 +88,10 @@ class FileRow(Gtk.Box):
         self.size_label = Gtk.Label(xalign=1, width_request=SIZE_WIDTH)
         self.size_label.add_css_class("dim")
         self.append(self.size_label)
+        self.type_label = Gtk.Label(xalign=0, width_request=TYPE_WIDTH)
+        self.type_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.type_label.add_css_class("dim")
+        self.append(self.type_label)
         self.time_label = Gtk.Label(xalign=0, width_request=TIME_WIDTH)
         self.time_label.add_css_class("dim")
         self.append(self.time_label)
@@ -137,6 +157,7 @@ class FileRow(Gtk.Box):
         else:
             self.pin_button.remove_css_class("active")
         self.size_label.set_text(self.filelist.size_text(entry))
+        self.type_label.set_text(type_label(entry))
         self.time_label.set_text(human_time(entry.mtime, self.filelist.now))
         for css, on in (
             ("hidden-file", entry.is_hidden),
@@ -335,6 +356,7 @@ class FileList(Gtk.Box):
         for key, label, width, xalign in (
             ("name", "Name", -1, 0),
             ("size", "Size", SIZE_WIDTH, 1),
+            ("type", "Type", TYPE_WIDTH, 0),
             ("mtime", "Modified", TIME_WIDTH, 0),
         ):
             button = Gtk.Button()
@@ -432,6 +454,8 @@ class FileList(Gtk.Box):
                 return entry.folder_size if entry.is_dir else entry.size
             if key == "mtime":
                 return entry.mtime
+            if key == "type":
+                return (type_extension(entry), entry.name.lower())
             return entry.name.lower()
 
         rows.sort(key=lambda e: (e.name.lower(),))
@@ -490,6 +514,8 @@ class FileList(Gtk.Box):
         self.scroll_to_top()
 
     def set_sort(self, key: str, descending: bool):
+        if key not in SORT_KEYS:
+            key, descending = "name", False
         self.sort_key = key
         self.sort_desc = descending
         self._update_header()
@@ -501,7 +527,7 @@ class FileList(Gtk.Box):
             self.sort_desc = not self.sort_desc
         else:
             self.sort_key = key
-            self.sort_desc = key != "name"
+            self.sort_desc = key not in ("name", "type")
         self._update_header()
         self._refill(set(self.selected_paths()))
         self.scroll_to_top()
