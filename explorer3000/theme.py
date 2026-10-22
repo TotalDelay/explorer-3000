@@ -260,6 +260,45 @@ def build_css(c: dict) -> str:
     scrollbar slider:hover {{ background-color: {_rgba(fg, 0.45)}; }}
     tooltip {{ background-color: @e3k_bg_dark; color: @e3k_fg; border: 1px solid {_rgba(fg, 0.15)}; border-radius: 6px; }}
     tooltip label {{ color: @e3k_fg; }}
+
+    entry.e3k-searchentry {{
+      background-color: @e3k_bg;
+      background-image: none;
+      color: @e3k_fg;
+      border: 1px solid {_rgba(fg, 0.14)};
+      border-radius: 6px;
+      box-shadow: none;
+      outline: none;
+      padding: 0 6px;
+      min-height: 26px;
+      caret-color: @e3k_accent;
+    }}
+    entry.e3k-searchentry:focus-within {{ border-color: @e3k_accent; }}
+    entry.e3k-searchentry image {{ color: @e3k_fg_dim; opacity: 0.7; }}
+    entry.e3k-searchentry image:hover {{ opacity: 1; }}
+    entry.e3k-searchentry placeholder {{ color: @e3k_fg_dim; opacity: 0.55; }}
+    .e3k-search {{ background-color: @e3k_bg; }}
+    .e3k-search-head {{
+      background-color: @e3k_bg_dark;
+      border-bottom: 1px solid {_rgba(fg, 0.10)};
+      padding: 3px 8px 3px 12px;
+      min-height: 28px;
+    }}
+    .e3k-search-head .title {{ font-weight: bold; }}
+    .e3k-search-head spinner {{ color: @e3k_accent; }}
+    .e3k-search-message {{ padding: 48px 24px; color: @e3k_fg_dim; }}
+    .e3k-search-message.error {{ color: @e3k_red; }}
+    list.e3k-search-results {{ background-color: @e3k_bg; }}
+    list.e3k-search-results > row {{ padding: 5px 10px; border-radius: 0; }}
+    list.e3k-search-results > row:hover {{ background-color: {_rgba(fg, 0.06)}; }}
+    list.e3k-search-results > row:selected {{ background-color: @e3k_selection; }}
+    list.e3k-search-results > row:focus-visible {{ outline: none; }}
+    list.e3k-search-results .name {{ font-weight: 500; }}
+    list.e3k-search-results .folder {{ font-size: 9.5pt; }}
+    list.e3k-search-results .reason {{ font-size: 9.5pt; font-style: italic; }}
+    list.e3k-search-results button.rowaction {{ opacity: 0.25; }}
+    list.e3k-search-results > row:hover button.rowaction {{ opacity: 0.8; }}
+    list.e3k-search-results button.rowaction:hover {{ opacity: 1; }}
     """
 
 
