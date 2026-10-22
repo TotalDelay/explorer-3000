@@ -23,6 +23,7 @@ from .ui import dialogs
 from .ui.filelist import FileList
 from .ui.menu import ContextMenu
 from .ui.pathbar import PathBar
+from .ui.search import FileSearch
 from .ui.sidebar import Sidebar
 from .ui.viewer import TextViewer
 
@@ -99,6 +100,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         hidden.set_action_name("win.show-hidden")
         toolbar.append(hidden)
         self._tool_button(toolbar, "window-new-symbolic", "New window", "win.new-window")
+        self.search = FileSearch(self)
+        toolbar.append(self.search.entry)
         root.append(toolbar)
 
         self.sidebar = Sidebar(self.settings)
@@ -136,7 +139,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         self.viewer.set_visible(False)
 
         self.inner_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        self.inner_paned.set_start_child(self.filelist)
+        self.inner_paned.set_start_child(self.search.wrap(self.filelist))
         self.inner_paned.set_end_child(self.viewer)
         self.inner_paned.set_resize_start_child(True)
         self.inner_paned.set_resize_end_child(False)
@@ -272,6 +275,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             self.back_stack.append(self.path)
             self.forward_stack.clear()
         self.path = path
+        self.search.hide_results()
         self._apply_entries(entries, keep_selection=False)
         self.pathbar.set_path(path)
         self.sidebar.set_current(path)
@@ -1051,6 +1055,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
 
     def _closing(self, *_):
         self._size_cancel.set()
+        self.search.cancel()
         if self._resort_source:
             GLib.source_remove(self._resort_source)
             self._resort_source = 0
