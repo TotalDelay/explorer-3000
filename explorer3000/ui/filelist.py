@@ -19,6 +19,10 @@ from ..fs.listing import Entry, human_size, human_time
 SIZE_WIDTH = 90
 TIME_WIDTH = 150
 PIN_WIDTH = 28
+# How long a "Show in folder" target that is not listed yet stays wanted.
+PENDING_SECONDS = 5.0
+# How long a scrolled-to row is kept in view while a new window settles.
+SCROLL_SETTLE_SECONDS = 1.0
 
 
 def uri_list(paths) -> str:
@@ -381,6 +385,14 @@ class FileList(Gtk.Box):
         drop.connect("drop", self._background_drop)
         self.view.add_controller(drop)
         self.current_folder = ""
+        # "Show in folder" requests: paths to select once they are listed.
+        self._pending: set[str] = set()
+        self._pending_folder = ""
+        self._pending_until = 0.0
+        self._scroll_path = ""
+        self._scroll_tick = 0
+        self._scroll_height = -1
+        self._scroll_until = 0.0
 
         self.scroller = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         self.scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
@@ -416,11 +428,17 @@ class FileList(Gtk.Box):
     # ----- population ---------------------------------------------------
 
     def set_entries(self, folder: str, entries: list[Entry], keep_selection=True):
+        if folder != self.current_folder:
+            self._pending.clear()
         self.current_folder = folder
         selected = set(self.selected_paths()) if keep_selection else set()
+        pending = self._take_pending(entries)
+        selected |= pending
         self.entries = entries
         self.now = time.time()
         self._refill(selected)
+        if pending:
+            self._scroll_into_view(min(pending, key=self._index_of_path))
 
     def _visible_sorted(self) -> list[Entry]:
         rows = [e for e in self.entries if self.show_hidden or not e.is_hidden]
@@ -533,18 +551,87 @@ class FileList(Gtk.Box):
         if position >= 0:
             self.selection.select_item(position, True)
 
-    def select_paths(self, paths):
+    def select_paths(self, paths, wait_for_missing=False):
+        """Selects these paths and scrolls the first one into view.
+
+        With wait_for_missing, paths not listed yet (a file that appeared a
+        moment ago) stay pending for a few seconds and are selected when a
+        reload of this folder brings them in.
+        """
         wanted = set(paths)
         bitset = Gtk.Bitset.new_empty()
         first = -1
+        found = set()
         for index in range(self.store.get_n_items()):
-            if self.store.get_item(index).path in wanted:
+            path = self.store.get_item(index).path
+            if path in wanted:
                 bitset.add(index)
+                found.add(path)
                 if first < 0:
                     first = index
         self.selection.set_selection(bitset, Gtk.Bitset.new_range(0, self.store.get_n_items()))
+        self._pending = (wanted - found) if wait_for_missing else set()
+        self._pending_folder = self.current_folder
+        self._pending_until = time.monotonic() + PENDING_SECONDS
         if first >= 0:
-            self.view.scroll_to(first, Gtk.ListScrollFlags.NONE, None)
+            self._scroll_into_view(self.store.get_item(first).path)
+
+    def _take_pending(self, entries) -> set[str]:
+        """Pending paths that this listing now contains (and forgets them)."""
+        if not self._pending:
+            return set()
+        if self.current_folder != self._pending_folder or time.monotonic() > self._pending_until:
+            self._pending.clear()
+            return set()
+        listed = {e.path for e in entries if self.show_hidden or not e.is_hidden}
+        found = self._pending & listed
+        self._pending -= found
+        return found
+
+    def _index_of_path(self, path: str) -> int:
+        for index in range(self.store.get_n_items()):
+            if self.store.get_item(index).path == path:
+                return index
+        return -1
+
+    def _scroll_into_view(self, path: str):
+        """Scrolls to a row, also in a window that is not laid out yet.
+
+        A ListView without a size (a window just created) mishandles
+        scroll_to: it ends up showing a single row at the top and the target
+        is nowhere in sight. So the scroll waits for the first frame with a
+        real height, and is redone if the height changes in the next second
+        (a new window settling into its tile), looking the row up again each
+        time (a re-sort may move it).
+        """
+        self._scroll_path = path
+        self._scroll_height = -1
+        self._scroll_until = 0.0
+        if self.view.get_mapped() and self.view.get_height() > 0:
+            self._scroll_height = self.view.get_height()
+            self._scroll_until = time.monotonic() + SCROLL_SETTLE_SECONDS
+            self._do_scroll()
+        if not self._scroll_tick:
+            self._scroll_tick = self.view.add_tick_callback(self._keep_scrolled)
+
+    def _keep_scrolled(self, view, clock):
+        height = view.get_height()
+        if height <= 0:
+            return GLib.SOURCE_CONTINUE
+        if not self._scroll_until:
+            self._scroll_until = time.monotonic() + SCROLL_SETTLE_SECONDS
+        if height != self._scroll_height:
+            self._scroll_height = height
+            self._do_scroll()
+        if time.monotonic() < self._scroll_until:
+            return GLib.SOURCE_CONTINUE
+        self._scroll_tick = 0
+        return GLib.SOURCE_REMOVE
+
+    def _do_scroll(self):
+        index = self._index_of_path(self._scroll_path)
+        if index >= 0:
+            self.view.scroll_to(index, Gtk.ListScrollFlags.NONE, None)
 
     def selected_entries(self) -> list[Entry]:
         result = []

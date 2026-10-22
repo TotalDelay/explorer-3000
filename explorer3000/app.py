@@ -53,7 +53,7 @@ class ExplorerApp(Gtk.Application):
             else:
                 window.reload()
                 window.present()
-            window.filelist.select_paths(items)
+            window.filelist.select_paths(items, wait_for_missing=True)
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
