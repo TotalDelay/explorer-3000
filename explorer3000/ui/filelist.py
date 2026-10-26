@@ -36,6 +36,8 @@ def type_extension(entry: Entry) -> str:
 
 
 def type_label(entry: Entry) -> str:
+    if entry.is_symlink:
+        return "Pointer (missing)" if entry.dangling else "Pointer"
     if entry.is_dir:
         return "Folder"
     return type_extension(entry).upper() or "File"
@@ -73,10 +75,26 @@ class FileRow(Gtk.Box):
         self.add_css_class("e3k-filerow")
 
         self.icon = Gtk.Image(pixel_size=20)
-        self.append(self.icon)
+        self.pointer_mark = Gtk.Image.new_from_icon_name("emblem-symbolic-link")
+        self.pointer_mark.set_pixel_size(10)
+        self.pointer_mark.set_halign(Gtk.Align.END)
+        self.pointer_mark.set_valign(Gtk.Align.END)
+        self.pointer_mark.add_css_class("pointer-mark")
+        self.pointer_mark.set_visible(False)
+        icon_overlay = Gtk.Overlay()
+        icon_overlay.set_child(self.icon)
+        icon_overlay.add_overlay(self.pointer_mark)
+        self.append(icon_overlay)
 
         self.name_label = Gtk.Label(xalign=0, hexpand=True)
         self.name_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        self.desc_label = Gtk.Label(xalign=0, hexpand=True, visible=False)
+        self.desc_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.desc_label.add_css_class("dim")
+        self.desc_label.add_css_class("description")
+        name_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, hexpand=True)
+        name_box.append(self.name_label)
+        name_box.append(self.desc_label)
         self.name_entry = Gtk.Entry(hexpand=True)
         self.name_entry.connect("activate", self._commit_rename)
         self.name_entry.connect("notify::has-focus", self._entry_focus_changed)
@@ -85,7 +103,7 @@ class FileRow(Gtk.Box):
         self.name_entry.add_controller(keys)
         self.name_stack = Gtk.Stack(hexpand=True)
         self.name_stack.set_hhomogeneous(False)
-        self.name_stack.add_named(self.name_label, "label")
+        self.name_stack.add_named(name_box, "label")
         self.name_stack.add_named(self.name_entry, "entry")
         self.append(self.name_stack)
 
@@ -153,6 +171,12 @@ class FileRow(Gtk.Box):
         self._icon_handler = entry.connect("notify::icon", lambda *_: self._show_icon())
         self._show_icon()
         self.name_label.set_text(entry.name)
+        self.desc_label.set_text(entry.description)
+        self.desc_label.set_visible(bool(entry.description))
+        # With a description beside it the name keeps its full width.
+        self.name_label.set_hexpand(not entry.description)
+        self.name_label.set_ellipsize(Pango.EllipsizeMode.NONE if entry.description else Pango.EllipsizeMode.MIDDLE)
+        self.pointer_mark.set_visible(entry.is_symlink)
         self.name_stack.set_visible_child_name("label")
         self.pin_button.set_icon_name("starred-symbolic" if entry.pinned else "non-starred-symbolic")
         self.pin_button.set_tooltip_text("Unpin" if entry.pinned else "Pin to top of this folder")
@@ -167,6 +191,7 @@ class FileRow(Gtk.Box):
             ("hidden-file", entry.is_hidden),
             ("pinned-last", pinned_last),
             ("cut", entry.path in self.filelist.cut_paths),
+            ("dangling", entry.dangling),
         ):
             if on:
                 self.add_css_class(css)

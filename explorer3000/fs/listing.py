@@ -7,6 +7,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, GObject
 
+from . import descriptions
+
 ATTRIBUTES = ",".join([
     Gio.FILE_ATTRIBUTE_STANDARD_NAME,
     Gio.FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME,
@@ -37,6 +39,12 @@ class Entry(GObject.Object):
     pinned = GObject.Property(type=bool, default=False)
     pin_order = GObject.Property(type=int, default=0)
     icon = GObject.Property(type=Gio.Icon)
+    # Pointers (symbolic links): where they point; "" for ordinary entries.
+    target = GObject.Property(type=str, default="")
+    # True for a pointer whose original no longer exists.
+    dangling = GObject.Property(type=bool, default=False)
+    # Optional one-line description from the folder's .descriptions.json.
+    description = GObject.Property(type=str, default="")
 
 
 def list_dir(path: str) -> list[Entry]:
@@ -63,6 +71,8 @@ def list_dir(path: str) -> list[Entry]:
         failures = 0
         if info is None:
             break
+        if descriptions.is_sidecar(info.get_name()):
+            continue
         entry = Entry()
         entry.name = info.get_name()
         entry.path = os.path.join(path, entry.name)
@@ -71,14 +81,29 @@ def list_dir(path: str) -> list[Entry]:
             file_type == Gio.FileType.SYMBOLIC_LINK and os.path.isdir(entry.path)
         )
         entry.is_symlink = info.get_is_symlink()
+        if entry.is_symlink:
+            try:
+                entry.target = os.path.realpath(entry.path)
+            except OSError:
+                entry.target = ""
+            entry.dangling = not os.path.exists(entry.path)
         entry.is_hidden = info.get_is_hidden() or entry.name.startswith(".")
         entry.size = 0 if entry.is_dir else info.get_size()
+        if entry.is_symlink and not entry.is_dir:
+            try:
+                entry.size = os.stat(entry.path).st_size
+            except OSError:
+                entry.size = 0
         mtime = info.get_modification_date_time()
         entry.mtime = int(mtime.to_unix()) if mtime else 0
         entry.content_type = info.get_content_type() or ""
         entry.icon = info.get_icon()
         entries.append(entry)
     enumerator.close(None)
+    described = descriptions.load(path)
+    if described:
+        for entry in entries:
+            entry.description = described.get(entry.name, "")
     return entries
 
 

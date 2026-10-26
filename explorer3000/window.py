@@ -13,7 +13,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
-from .fs import exeicon
+from .fs import descriptions, exeicon
 from .fs import mounts as mounts_mod
 from .fs import operations as ops
 from .fs import share as share_mod
@@ -203,6 +203,9 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         add("cut", lambda *_: self._copy_selected(cut=True))
         add("copy", lambda *_: self._copy_selected(cut=False))
         add("paste", lambda *_: self.paste())
+        add("paste-pointer", lambda *_: self.paste(as_pointer=True))
+        add("describe", lambda *_: self._describe_selected())
+        add("go-to-original", lambda *_: self._go_to_original())
         add("rename", lambda *_: self._start_rename())
         add("trash", lambda *_: self._trash_selected())
         add("pin", lambda *_: self._toggle_pin())
@@ -444,12 +447,21 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             text = f"{total} items"
             if hidden and not self.filelist.show_hidden:
                 text += f" \u00b7 {hidden} hidden"
+        if len(selected) == 1:
+            if selected[0].is_symlink and selected[0].target:
+                text += f" \u00b7 \u2192 {selected[0].target}"
+            if selected[0].description:
+                text += f" \u00b7 {selected[0].description}"
         if self.path and mounts_mod.is_read_only(self.path):
             text += " \u00b7 read-only drive"
         self.status_label.set_text(text)
 
     def _describe(self, entry):
         lines = [entry.name]
+        if entry.description:
+            lines.append(entry.description)
+        if entry.is_symlink:
+            lines.append("Pointer to the original (missing)" if entry.dangling else "Pointer to the original")
         if entry.is_dir:
             lines.append("Folder")
         else:
@@ -462,10 +474,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         if entry.mtime:
             lines.append("Modified " + GLib.DateTime.new_from_unix_local(entry.mtime).format("%d %b %Y %H:%M"))
         if entry.is_symlink:
-            try:
-                lines.append("\u2192 " + os.readlink(entry.path))
-            except OSError:
-                pass
+            lines.append("\u2192 " + (entry.target or "?"))
         return "\n".join(lines)
 
     @staticmethod
@@ -481,10 +490,42 @@ class ExplorerWindow(Gtk.ApplicationWindow):
     # ----- opening things -----------------------------------------------
 
     def activate_entry(self, entry):
+        if entry.is_symlink:
+            if entry.dangling:
+                dialogs.error(self, "Original is missing", f"This pointer leads to\n{entry.target or entry.path}\nwhich no longer exists.")
+                return
+            if entry.is_dir:
+                self.navigate(entry.target)
+            else:
+                self.open_file(entry.target)
+            return
         if entry.is_dir:
             self.navigate(entry.path)
         else:
             self.open_file(entry.path)
+
+    def _go_to_original(self):
+        entries = self.filelist.selected_entries()
+        if len(entries) != 1 or not entries[0].is_symlink or not entries[0].target:
+            return
+        target = entries[0].target
+        self.navigate(os.path.dirname(target))
+        self.filelist.select_paths([target])
+
+    def _describe_selected(self):
+        entries = self.filelist.selected_entries()
+        if len(entries) != 1:
+            return
+        entry = entries[0]
+
+        def apply(text):
+            try:
+                descriptions.set_description(entry.path, text)
+            except OSError as error:
+                dialogs.error(self, "Cannot save description", str(error))
+                return
+            self.app.refresh_all([self.path])
+        dialogs.ask_description(self, entry.name, entry.description, apply)
 
     def open_file(self, path):
         """Text goes to ChatDesk (built-in viewer if the shell won't take it);
@@ -592,7 +633,10 @@ class ExplorerWindow(Gtk.ApplicationWindow):
              "Unpin" if pinned_all else "Pin to top of this folder", self._toggle_pin, "pin"),
             ("user-trash-symbolic", "Move to Trash", lambda: self.trash_paths(paths), "trash"),
         ])
-        if single and entry.is_dir:
+        if single and entry.is_symlink:
+            menu.item("Open", lambda: self.activate_entry(entry))
+            menu.item("Go to original", self._go_to_original)
+        elif single and entry.is_dir:
             menu.item("Open", lambda: self.navigate(entry.path))
             menu.item("Open in new window", lambda: self.app.new_window(entry.path))
             menu.item("Open terminal here", lambda: ops.open_terminal(entry.path))
@@ -615,6 +659,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         if single:
             menu.separator()
             menu.item("Rename", self._start_rename)
+            menu.item("Describe\u2026" if not entry.description else "Edit description\u2026", self._describe_selected)
         menu.popup_at(self.filelist.view, x, y)
 
     def _background_menu(self, x, y):
@@ -623,6 +668,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         menu.item("New file", self._new_file)
         menu.separator()
         menu.item("Paste", self.paste)
+        menu.item("Paste as pointer", lambda: self.paste(as_pointer=True))
         menu.item("Select all", self.filelist.selection.select_all)
         menu.separator()
         menu.item("Open terminal here", lambda: ops.open_terminal(self.path))
@@ -698,7 +744,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         self.get_clipboard().set_content(provider)
         self.status_label.set_text(f"{'Cut' if cut else 'Copied'} {len(paths)} item{'s' if len(paths) != 1 else ''}")
 
-    def paste(self):
+    def paste(self, as_pointer=False):
         dest = self.path
         selected = self.filelist.selected_entries()
         if len(selected) == 1 and selected[0].is_dir:
@@ -706,6 +752,9 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         if self.app.clipboard_paths:
             paths = list(self.app.clipboard_paths)
             move = self.app.clipboard_cut
+            if as_pointer:
+                self.make_pointers(paths, dest)
+                return
             if move:
                 self.app.clipboard_paths = []
                 self.app.clipboard_cut = False
@@ -721,9 +770,29 @@ class ExplorerWindow(Gtk.ApplicationWindow):
                 self.status_label.set_text("Nothing to paste")
                 return
             paths = [f.get_path() for f in value.get_files() if f.get_path()]
-            if paths:
+            if paths and as_pointer:
+                self.make_pointers(paths, dest)
+            elif paths:
                 self.start_transfer(paths, dest, move=False)
         clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, got)
+
+    def make_pointers(self, paths, dest):
+        """Creates a pointer (symbolic link) to each path inside dest."""
+        errors, created = [], []
+        for path in paths:
+            name = ops.unique_name(dest, os.path.basename(path))
+            try:
+                os.symlink(path, os.path.join(dest, name))
+                created.append(os.path.join(dest, name))
+            except OSError as error:
+                errors.append(f"{name}: {error.strerror}")
+        if errors:
+            dialogs.error(self, "Could not create pointer", "\n".join(errors))
+        self.app.refresh_all([dest])
+        if created and dest == self.path:
+            self.filelist.select_paths(created, wait_for_missing=True)
+        if created and not errors:
+            self.status_label.set_text(f"Created {len(created)} pointer{'s' if len(created) != 1 else ''}")
 
     def _copy_path(self):
         paths = self.filelist.selected_paths()
@@ -749,6 +818,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
             return
         if entry.pinned:
             self.pins.rename(self.path, entry.name, new_name)
+        descriptions.moved(entry.path, target)
         self.reload()
         self.filelist.select_paths([target])
 
@@ -794,6 +864,8 @@ class ExplorerWindow(Gtk.ApplicationWindow):
 
         def finish():
             for path in paths:
+                if not os.path.lexists(path):
+                    descriptions.forget(path)
                 if os.path.dirname(path) == self.path and not os.path.lexists(path):
                     self.pins.unpin(self.path, os.path.basename(path))
             self.app.refresh_all()
@@ -944,7 +1016,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         local = drop is not None and drop.get_drag() is not None
         if local and self.app.drag_button == 3:
             menu = ContextMenu()
-            for label, action in (("Move here", "move"), ("Copy here", "copy"), ("Link here", "link")):
+            for label, action in (("Move here", "move"), ("Copy here", "copy"), ("Pointer here", "link")):
                 menu.item(label, lambda a=action: self._perform_drop(paths, dest, a))
             menu.separator()
             menu.item("Cancel", lambda: None)
@@ -967,16 +1039,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
 
     def _perform_drop(self, paths, dest, action):
         if action == "link":
-            errors = []
-            for path in paths:
-                name = ops.unique_name(dest, os.path.basename(path))
-                try:
-                    os.symlink(path, os.path.join(dest, name))
-                except OSError as error:
-                    errors.append(f"{name}: {error.strerror}")
-            if errors:
-                dialogs.error(self, "Could not link", "\n".join(errors))
-            self.reload()
+            self.make_pointers(paths, dest)
             return
         if action == "move" and all(os.path.dirname(p) == dest for p in paths):
             return
@@ -1051,6 +1114,14 @@ class ExplorerWindow(Gtk.ApplicationWindow):
     def _finished(self, errors, cancelled):
         self.transfer = None
         self.progress_box.set_visible(False)
+        for source in self._transfer_sources:
+            target = os.path.join(self._transfer_dest, os.path.basename(source))
+            if not os.path.lexists(target):
+                continue
+            if self._transfer_move and not os.path.lexists(source):
+                descriptions.moved(source, target)
+            elif not self._transfer_move:
+                descriptions.copied(source, target)
         self.app.refresh_all([self._transfer_dest] + self._transfer_sources)
         if errors:
             dialogs.error(self, "Some items could not be transferred", "\n".join(errors[:12]))

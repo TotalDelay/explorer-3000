@@ -137,3 +137,21 @@ def collision(parent, name, is_dir, callback):
         lambda response, _d: callback(response, check.get_active()),
         extra=check,
     ).show()
+
+
+def ask_description(parent, name, current, callback):
+    """One-line description for an entry; empty text clears it."""
+    def choice(response, dialog):
+        if response == "ok":
+            callback(dialog.entry.get_text().strip())
+        elif response == "clear":
+            callback("")
+    buttons = [("Save", "ok", "suggested")]
+    if current:
+        buttons.append(("Clear", "clear", "destructive"))
+    buttons.append(("Cancel", "cancel", ""))
+    dialog = Dialog(parent, "Describe", f"What is \u201c{name}\u201d?", buttons, choice, entry_text=current or "")
+    dialog.entry.set_placeholder_text("One line, shown next to the name")
+    dialog.show()
+    if current:
+        dialog.entry.select_region(0, -1)

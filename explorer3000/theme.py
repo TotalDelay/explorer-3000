@@ -152,6 +152,12 @@ def build_css(c: dict) -> str:
     .e3k-filerow {{ padding: 3px 8px; min-height: 26px; }}
     .e3k-filerow.hidden-file {{ opacity: 0.55; }}
     .e3k-filerow.cut {{ opacity: 0.45; }}
+    .e3k-filerow.dangling .description, .e3k-filerow.dangling label {{ color: @e3k_fg_dim; }}
+    .e3k-filerow .pointer-mark {{
+      color: @e3k_fg; background-color: @e3k_bg; border-radius: 3px;
+      margin-right: -3px; margin-bottom: -3px;
+    }}
+    .e3k-filerow .description {{ font-size: 0.92em; }}
     .e3k-filerow.drop-hover {{ background-color: {_rgba(c["accent"], 0.35)}; }}
     .e3k-filerow.pinned-last {{
       border-bottom: 1px solid {_rgba(c["accent"], 0.45)};
