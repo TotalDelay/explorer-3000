@@ -1,15 +1,15 @@
-"""The shared folder on the family PC ("David Podatci").
+"""A shared folder kept in step with another PC (shown as "Shared folder").
 
-It is a normal local folder (~/David Podatci) that `david-podatci-sync`
-keeps in step with the family PC in the background. All the knowledge
-lives in the `david-podatci` command; this module only asks it. File Tray
-uses the same command.
+It is a normal local folder that a sync command keeps in step with the
+other PC in the background. All the knowledge lives in that command
+(`path`, `mount`, `status`); this module only asks it. The command is
+~/.local/bin/share-sync unless EXPLORER3000_SHARE_CLI names another one.
 """
 import os
 import subprocess
 
-CLI = os.path.expanduser("~/.local/bin/david-podatci")
-NAME = "David Podatci"
+CLI = os.path.expanduser(os.environ.get("EXPLORER3000_SHARE_CLI", "~/.local/bin/share-sync"))
+NAME = "Shared folder"
 
 
 def path() -> str:

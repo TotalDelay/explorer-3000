@@ -942,7 +942,7 @@ class ExplorerWindow(Gtk.ApplicationWindow):
         mounts_mod.mount_drive(info["device"], done, read_only=not info.get("removable"))
 
     def _open_share(self, info, new_window=False):
-        """Opens the local copy of the shared folder on the family PC and
+        """Opens the local copy of the folder shared with another PC and
         asks the background sync to run now (it never waits for that PC)."""
 
         def done(path, error, tries=0):

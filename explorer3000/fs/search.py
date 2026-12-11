@@ -57,7 +57,7 @@ Output format (strict, read by a program):
 Example:
 David's request: my notes about the boat trip
 -> Glob **/*boat*, Glob **/*Boat*, Grep "boat" (-i, *.{md,txt}), Read the 2 candidates
-RESULT: 9 | /home/david/notes/n_0703.md | Notes about the July boat trip to Hvar
+RESULT: 9 | /home/me/notes/trip-plan.md | Notes about a summer boat trip
 DONE"""
 
 

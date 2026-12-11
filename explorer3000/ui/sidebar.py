@@ -16,7 +16,7 @@ from ..fs import share as share_mod
 from .filelist import paths_from_file_list
 
 TRASH_KEY = "trash:"
-SHARE_KEY = "share:david-podatci"   # the folder synced with the family PC (~/David Podatci)
+SHARE_KEY = "share:shared-folder"   # the folder synced with another PC (see fs/share.py)
 DEFAULT_PINS = ["~", TRASH_KEY]
 DROP_ACTIONS = Gdk.DragAction.COPY | Gdk.DragAction.MOVE | Gdk.DragAction.LINK
 
